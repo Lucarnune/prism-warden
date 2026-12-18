@@ -6,3 +6,6 @@ raylib/
 
 # Test screenshots
 *.png
+
+# Your saved best score and settings
+prism-warden-save.txt

@@ -4,7 +4,9 @@
 
 #include "raylib.h"
 #include "raymath.h"
+#include "rlgl.h"
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #if defined(PLATFORM_WEB)
@@ -31,12 +33,15 @@
 #define MAX_PARTICLES   512
 #define MAX_TRACERS     32
 
-typedef enum { STATE_TITLE, STATE_PLAY, STATE_PAUSED, STATE_GAMEOVER } GameState;
+typedef enum { STATE_HOME, STATE_PLAY, STATE_PAUSED, STATE_GAMEOVER } GameState;
+
+typedef enum { BOX_WALL, BOX_DAIS, BOX_PILLAR, BOX_CRATE, BOX_SEGMENT } BoxKind;
 
 typedef struct {
     Vector3 pos;      // centre
     Vector3 size;
     Color color;
+    BoxKind kind;     // decides the extra detail drawn on it
 } Box;
 
 typedef struct {
@@ -75,7 +80,7 @@ static Enemy enemies[MAX_ENEMIES];
 static Particle particles[MAX_PARTICLES];
 static Tracer tracers[MAX_TRACERS];
 
-static GameState state = STATE_TITLE;
+static GameState state = STATE_HOME;
 static Vector3 playerPos;        // feet position
 static float playerVelY;
 static bool onGround;
@@ -98,6 +103,8 @@ static Sound sndShot, sndHit, sndKill, sndHurt;
 static bool audioOk = false;
 static bool playerMoving = false;
 static float gameOverTime = 0;
+static bool newBest = false;
+static bool autoTest = false;      // true while the --shot test runs (ignores your mouse and keys)
 
 // ---------------------------------------------------------------------------
 // Device profile: chosen at start-up so the game suits a PC or a phone/tablet
@@ -322,9 +329,9 @@ static int HitsWorld(BoundingBox bb) {
     return -1;
 }
 
-static void AddBox(float x, float y, float z, float sx, float sy, float sz, Color c) {
+static void AddBox(float x, float y, float z, float sx, float sy, float sz, Color c, BoxKind kind) {
     if (boxCount >= MAX_BOXES) return;
-    boxes[boxCount++] = (Box){ { x, y + sy * 0.5f, z }, { sx, sy, sz }, c };   // y = bottom
+    boxes[boxCount++] = (Box){ { x, y + sy * 0.5f, z }, { sx, sy, sz }, c, kind };   // y = bottom
 }
 
 static Vector3 Forward(void) {
@@ -381,38 +388,321 @@ static float SynHurt(float t, float d) { float e = 1 - t / d; return (sinf(t * 2
 // ---------------------------------------------------------------------------
 static void BuildArena(void) {
     boxCount = 0;
-    Color wall = (Color){ 40, 46, 70, 255 };
+    Color wall = (Color){ 58, 64, 92, 255 };
     float H = ARENA_HALF, wh = 4.0f, t = 1.0f;
-    AddBox(0, 0, -H - t / 2, H * 2 + t * 2, wh, t, wall);
-    AddBox(0, 0,  H + t / 2, H * 2 + t * 2, wh, t, wall);
-    AddBox(-H - t / 2, 0, 0, t, wh, H * 2, wall);
-    AddBox( H + t / 2, 0, 0, t, wh, H * 2, wall);
+    AddBox(0, 0, -H - t / 2, H * 2 + t * 2, wh, t, wall, BOX_WALL);
+    AddBox(0, 0,  H + t / 2, H * 2 + t * 2, wh, t, wall, BOX_WALL);
+    AddBox(-H - t / 2, 0, 0, t, wh, H * 2, wall, BOX_WALL);
+    AddBox( H + t / 2, 0, 0, t, wh, H * 2, wall, BOX_WALL);
 
     // Centre dais you can jump onto
-    AddBox(0, 0, 0, 6, 0.9f, 6, (Color){ 70, 60, 110, 255 });
+    AddBox(0, 0, 0, 6, 0.9f, 6, (Color){ 86, 74, 132, 255 }, BOX_DAIS);
 
     // Four tall pillars
-    Color pillar = (Color){ 60, 80, 120, 255 };
-    AddBox(-9, 0, -9, 1.6f, 6, 1.6f, pillar);
-    AddBox( 9, 0, -9, 1.6f, 6, 1.6f, pillar);
-    AddBox(-9, 0,  9, 1.6f, 6, 1.6f, pillar);
-    AddBox( 9, 0,  9, 1.6f, 6, 1.6f, pillar);
+    Color pillar = (Color){ 78, 96, 140, 255 };
+    AddBox(-9, 0, -9, 1.6f, 6, 1.6f, pillar, BOX_PILLAR);
+    AddBox( 9, 0, -9, 1.6f, 6, 1.6f, pillar, BOX_PILLAR);
+    AddBox(-9, 0,  9, 1.6f, 6, 1.6f, pillar, BOX_PILLAR);
+    AddBox( 9, 0,  9, 1.6f, 6, 1.6f, pillar, BOX_PILLAR);
 
     // Low crates for cover
-    Color crate = (Color){ 150, 95, 55, 255 };
-    AddBox(-14, 0, 0, 2, 1, 4, crate);
-    AddBox( 14, 0, 0, 2, 1, 4, crate);
-    AddBox(0, 0, -14, 4, 1, 2, crate);
-    AddBox(0, 0,  14, 4, 1, 2, crate);
-    AddBox(-5, 0, 12, 1.5f, 1.5f, 1.5f, crate);
-    AddBox( 6, 0, -12, 1.5f, 1.5f, 1.5f, crate);
-    AddBox(12, 0, 6, 1.5f, 1.5f, 1.5f, crate);
-    AddBox(-12, 0, -6, 1.5f, 1.5f, 1.5f, crate);
+    Color crate = (Color){ 168, 112, 66, 255 };
+    AddBox(-14, 0, 0, 2, 1, 4, crate, BOX_CRATE);
+    AddBox( 14, 0, 0, 2, 1, 4, crate, BOX_CRATE);
+    AddBox(0, 0, -14, 4, 1, 2, crate, BOX_CRATE);
+    AddBox(0, 0,  14, 4, 1, 2, crate, BOX_CRATE);
+    AddBox(-5, 0, 12, 1.5f, 1.5f, 1.5f, crate, BOX_CRATE);
+    AddBox( 6, 0, -12, 1.5f, 1.5f, 1.5f, crate, BOX_CRATE);
+    AddBox(12, 0, 6, 1.5f, 1.5f, 1.5f, crate, BOX_CRATE);
+    AddBox(-12, 0, -6, 1.5f, 1.5f, 1.5f, crate, BOX_CRATE);
 
     // A couple of wall segments
-    Color seg = (Color){ 55, 110, 120, 255 };
-    AddBox(-15, 0, 13, 6, 2.5f, 0.8f, seg);
-    AddBox( 15, 0, -13, 6, 2.5f, 0.8f, seg);
+    Color seg = (Color){ 64, 128, 138, 255 };
+    AddBox(-15, 0, 13, 6, 2.5f, 0.8f, seg, BOX_SEGMENT);
+    AddBox( 15, 0, -13, 6, 2.5f, 0.8f, seg, BOX_SEGMENT);
+}
+
+// ---------------------------------------------------------------------------
+// Day / night cycle, lighting and sky
+// ---------------------------------------------------------------------------
+#define DAY_LENGTH 300.0f          // seconds for a full day in game
+#define MAX_LIGHTS 8
+#define EMISSIVE(c) ((Color){ (c).r, (c).g, (c).b, 254 })   // alpha 254 = "glows, ignore lighting"
+
+typedef struct {
+    Vector3 sunDir;                // direction towards the sun
+    Vector3 lightDir, lightColor;  // the main light (sun by day, moon by night)
+    Vector3 ambient;
+    Vector3 skyTop, skyHorizon, sunColor;
+    float day, night, twilight;    // 0..1 amounts
+    float fogDensity;
+    float lamps;                   // how bright the arena lamps are (on at night)
+} SkyState;
+
+static SkyState sky;
+static float dayTime = 0.30f;      // 0 = midnight, 0.25 = sunrise, 0.5 = noon, 0.75 = sunset
+static int setTimeMode = 0;        // 0 = cycle, 1 = always day, 2 = always night
+static const char *timeModeNames[] = { "CYCLE", "DAY", "NIGHT" };
+static bool wasNight = false;
+static const char *skyBanner = NULL;
+static float skyBannerTime = 0;
+
+static Shader litShader, skyShader;
+static bool shadersOk = false;
+static int locLightDir, locLightColor, locAmbient, locFogColor, locFogDensity, locViewPos;
+static int locNumLights, locLightPos, locLightCol, locLightRange;
+static int locRes, locCamFwd, locCamRight, locCamUp, locTanHalf, locAspect;
+static int locSunDir, locSkyTop, locSkyHor, locSunCol, locNight, locTime;
+
+static int numLights = 0;
+static Vector3 lightPos[MAX_LIGHTS], lightCol[MAX_LIGHTS];
+static float lightRange[MAX_LIGHTS];
+
+static Vector3 V3c(int r, int g, int b) { return (Vector3){ r / 255.0f, g / 255.0f, b / 255.0f }; }
+static float Smooth(float a, float b, float x) { float t = Clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
+static Color ToColor(Vector3 v, float k) {
+    return (Color){ (unsigned char)Clamp(v.x * k * 255, 0, 255), (unsigned char)Clamp(v.y * k * 255, 0, 255),
+                    (unsigned char)Clamp(v.z * k * 255, 0, 255), 255 };
+}
+
+// Shaders are written once and adjusted for desktop OpenGL or phones/browsers (OpenGL ES)
+#if defined(PLATFORM_ANDROID) || defined(PLATFORM_WEB)
+#define GLSL_VS "#version 100\n#define IN attribute\n#define OUT varying\n"
+#define GLSL_FS "#version 100\n#extension GL_OES_standard_derivatives : enable\n" \
+                "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n" \
+                "#define IN varying\n#define FRAG gl_FragColor\n"
+#else
+#define GLSL_VS "#version 330\n#define IN in\n#define OUT out\n"
+#define GLSL_FS "#version 330\n#define IN in\nout vec4 outColor;\n#define FRAG outColor\n"
+#endif
+
+static const char *VS_BODY =
+    "IN vec3 vertexPosition; IN vec4 vertexColor;\n"
+    "uniform mat4 mvp;\n"
+    "OUT vec3 fragPos; OUT vec4 fragColor;\n"
+    "void main() { fragPos = vertexPosition; fragColor = vertexColor; gl_Position = mvp * vec4(vertexPosition, 1.0); }\n";
+
+// Lighting: sun/moon + up to 8 point lights + fog. Faces get crisp low-poly shading.
+static const char *LIT_FS_BODY =
+    "IN vec3 fragPos; IN vec4 fragColor;\n"
+    "uniform vec4 colDiffuse;\n"
+    "uniform vec3 lightDir; uniform vec3 lightColor; uniform vec3 ambient;\n"
+    "uniform vec3 fogColor; uniform float fogDensity; uniform vec3 viewPos;\n"
+    "uniform int numLights; uniform vec3 lightPos[8]; uniform vec3 lightCol[8]; uniform float lightRange[8];\n"
+    "void main() {\n"
+    "  vec3 base = fragColor.rgb * colDiffuse.rgb;\n"
+    "  float a = fragColor.a * colDiffuse.a;\n"
+    "  vec3 col;\n"
+    "  if (fragColor.a > 0.993 && fragColor.a < 0.999) { col = base * 1.15; a = colDiffuse.a; }\n"
+    "  else {\n"
+    "    vec3 n = normalize(cross(dFdx(fragPos), dFdy(fragPos)));\n"
+    "    vec3 light = ambient * (0.8 + 0.2 * n.y);\n"
+    "    light += lightColor * max(dot(n, lightDir), 0.0);\n"
+    "    for (int i = 0; i < 8; i++) {\n"
+    "      if (i >= numLights) break;\n"
+    "      vec3 d = lightPos[i] - fragPos; float dist = length(d);\n"
+    "      float att = clamp(1.0 - dist / lightRange[i], 0.0, 1.0); att *= att;\n"
+    "      light += lightCol[i] * att * (0.3 + 0.7 * max(dot(n, d / max(dist, 0.001)), 0.0));\n"
+    "    }\n"
+    "    col = base * light;\n"
+    "    vec3 v = normalize(viewPos - fragPos);\n"
+    "    col += fogColor * pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.12;\n"
+    "  }\n"
+    "  float dist = length(viewPos - fragPos) * fogDensity;\n"
+    "  col = mix(col, fogColor, clamp(1.0 - exp(-dist * dist), 0.0, 1.0));\n"
+    "  FRAG = vec4(col, a);\n"
+    "}\n";
+
+// Sky: gradient, sun, moon, twinkling stars and drifting clouds
+static const char *SKY_FS_BODY =
+    "uniform vec2 resolution; uniform vec3 camFwd; uniform vec3 camRight; uniform vec3 camUp;\n"
+    "uniform float tanHalf; uniform float aspect;\n"
+    "uniform vec3 sunDir; uniform vec3 skyTop; uniform vec3 skyHorizon; uniform vec3 sunColor;\n"
+    "uniform float night; uniform float time;\n"
+    "float hash3(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }\n"
+    "float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n"
+    "float vnoise(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);\n"
+    "  return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x), f.y); }\n"
+    "float fbm(vec2 p) { float v = 0.0; float amp = 0.5; for (int i = 0; i < 4; i++) { v += amp * vnoise(p); p *= 2.03; amp *= 0.5; } return v; }\n"
+    "void main() {\n"
+    "  vec2 uv = gl_FragCoord.xy / resolution * 2.0 - 1.0;\n"
+    "  vec3 dir = normalize(camFwd + uv.x * aspect * tanHalf * camRight + uv.y * tanHalf * camUp);\n"
+    "  float h = dir.y;\n"
+    "  vec3 col = mix(skyHorizon, skyTop, pow(clamp(h, 0.0, 1.0), 0.55));\n"
+    "  if (h < 0.0) col = mix(skyHorizon, skyHorizon * 0.5, clamp(-h * 4.0, 0.0, 1.0));\n"
+    "  vec3 sp = dir * 220.0; float r = hash3(floor(sp));\n"
+    "  float star = step(0.9965, r) * 1.6 * smoothstep(0.45, 0.0, length(fract(sp) - 0.5));\n"
+    "  col += vec3(star * night * clamp(h * 4.0, 0.0, 1.0) * (0.6 + 0.4 * sin(time * 3.0 + r * 100.0)));\n"
+    "  float s = dot(dir, sunDir);\n"
+    "  col += sunColor * (smoothstep(0.9975, 0.9985, s) * 2.0 + pow(max(s, 0.0), 80.0) * 0.6 + pow(max(s, 0.0), 8.0) * 0.12);\n"
+    "  float m = dot(dir, -sunDir);\n"
+    "  col += vec3(0.85, 0.9, 1.0) * (smoothstep(0.9982, 0.9988, m) * 1.2 + pow(max(m, 0.0), 200.0) * 0.3) * night;\n"
+    "  if (h > 0.0) {\n"
+    "    vec2 cp = dir.xz / (h + 0.12) * 1.6 + vec2(time * 0.015, time * 0.006);\n"
+    "    float c = smoothstep(0.5, 0.85, fbm(cp));\n"
+    "    vec3 cloud = mix(vec3(0.12, 0.13, 0.2), mix(skyHorizon, vec3(1.0), 0.6), 1.0 - night * 0.85);\n"
+    "    col = mix(col, cloud, c * clamp(h * 3.0, 0.0, 1.0) * 0.8);\n"
+    "  }\n"
+    "  FRAG = vec4(col, 1.0);\n"
+    "}\n";
+
+static void LoadGraphics(void) {
+    char vs[2048], litFs[8192], skyFs[8192];
+    snprintf(vs, sizeof(vs), "%s%s", GLSL_VS, VS_BODY);
+    snprintf(litFs, sizeof(litFs), "%s%s", GLSL_FS, LIT_FS_BODY);
+    snprintf(skyFs, sizeof(skyFs), "%s%s", GLSL_FS, SKY_FS_BODY);
+    litShader = LoadShaderFromMemory(vs, litFs);
+    skyShader = LoadShaderFromMemory(vs, skyFs);
+    shadersOk = litShader.id != rlGetShaderIdDefault() && skyShader.id != rlGetShaderIdDefault();
+    if (!shadersOk) { TraceLog(LOG_WARNING, "Prism Warden: lighting shaders unavailable, using simple colours"); return; }
+
+    locLightDir = GetShaderLocation(litShader, "lightDir");
+    locLightColor = GetShaderLocation(litShader, "lightColor");
+    locAmbient = GetShaderLocation(litShader, "ambient");
+    locFogColor = GetShaderLocation(litShader, "fogColor");
+    locFogDensity = GetShaderLocation(litShader, "fogDensity");
+    locViewPos = GetShaderLocation(litShader, "viewPos");
+    locNumLights = GetShaderLocation(litShader, "numLights");
+    locLightPos = GetShaderLocation(litShader, "lightPos");
+    locLightCol = GetShaderLocation(litShader, "lightCol");
+    locLightRange = GetShaderLocation(litShader, "lightRange");
+
+    locRes = GetShaderLocation(skyShader, "resolution");
+    locCamFwd = GetShaderLocation(skyShader, "camFwd");
+    locCamRight = GetShaderLocation(skyShader, "camRight");
+    locCamUp = GetShaderLocation(skyShader, "camUp");
+    locTanHalf = GetShaderLocation(skyShader, "tanHalf");
+    locAspect = GetShaderLocation(skyShader, "aspect");
+    locSunDir = GetShaderLocation(skyShader, "sunDir");
+    locSkyTop = GetShaderLocation(skyShader, "skyTop");
+    locSkyHor = GetShaderLocation(skyShader, "skyHorizon");
+    locSunCol = GetShaderLocation(skyShader, "sunColor");
+    locNight = GetShaderLocation(skyShader, "night");
+    locTime = GetShaderLocation(skyShader, "time");
+}
+
+static void UnloadGraphics(void) {
+    if (!shadersOk) return;
+    UnloadShader(litShader);
+    UnloadShader(skyShader);
+}
+
+// Move the clock forward (or hold it, depending on the setting)
+static void AdvanceTime(float dt, float dayLength) {
+    if (setTimeMode == 1) dayTime = 0.42f;
+    else if (setTimeMode == 2) dayTime = 0.98f;
+    else dayTime = fmodf(dayTime + dt / dayLength, 1.0f);
+}
+
+// Work out sun position and all the colours for the current time of day
+static void UpdateSky(void) {
+    float a = (dayTime - 0.25f) * 2 * PI;
+    Vector3 sd = Vector3Normalize((Vector3){ cosf(a), sinf(a), 0.35f });
+    float e = sd.y;                                   // sun height: -1 below, +1 overhead
+    sky.sunDir = sd;
+    sky.day = Smooth(-0.05f, 0.3f, e);
+    sky.night = Smooth(0.05f, -0.2f, e);
+    sky.twilight = Clamp(1.0f - fabsf(e) / 0.28f, 0, 1);
+
+    Vector3 top = Vector3Lerp(V3c(6, 9, 26), V3c(64, 132, 224), sky.day);
+    sky.skyTop = Vector3Lerp(top, V3c(88, 72, 150), sky.twilight * 0.55f);
+    Vector3 hor = Vector3Lerp(V3c(18, 22, 48), V3c(178, 212, 240), sky.day);
+    sky.skyHorizon = Vector3Lerp(hor, V3c(250, 135, 85), sky.twilight * 0.75f);
+    sky.sunColor = Vector3Lerp(V3c(255, 150, 90), V3c(255, 246, 225), sky.day);
+
+    float sunI = Smooth(-0.04f, 0.2f, e);
+    if (e > -0.02f) { sky.lightDir = sd; sky.lightColor = Vector3Scale(sky.sunColor, 0.95f * sunI); }
+    else { sky.lightDir = Vector3Negate(sd); sky.lightColor = Vector3Scale(V3c(120, 150, 255), 0.30f * sky.night); }
+
+    sky.ambient = Vector3Lerp(V3c(32, 38, 72), V3c(112, 122, 142), sky.day);
+    sky.ambient = Vector3Lerp(sky.ambient, V3c(125, 88, 96), sky.twilight * 0.35f);
+    sky.fogDensity = 0.016f + 0.010f * sky.night;
+    sky.lamps = Smooth(0.12f, -0.05f, e);
+}
+
+// How strongly neon trims glow: subtle by day, bright at night
+static float NeonLevel(void) { return 0.35f + 0.65f * Clamp(sky.night + sky.twilight * 0.5f, 0, 1); }
+
+static void AddPointLight(Vector3 p, Vector3 c, float range) {
+    if (numLights >= MAX_LIGHTS) return;
+    lightPos[numLights] = p; lightCol[numLights] = c; lightRange[numLights] = range;
+    numLights++;
+}
+
+static const Vector3 PILLAR_LAMPS[4] = { { -9, 6.45f, -9 }, { 9, 6.45f, -9 }, { -9, 6.45f, 9 }, { 9, 6.45f, 9 } };
+static Vector3 LampColor(int i) { return (i % 2 == 0) ? V3c(80, 220, 255) : V3c(255, 90, 200); }
+static Vector3 CrystalPos(void) { return (Vector3){ 0, 3.6f + sinf((float)GetTime() * 1.3f) * 0.25f, 0 }; }
+
+static void BuildWorldLights(bool withMuzzle) {
+    numLights = 0;
+    if (sky.lamps > 0.01f)
+        for (int i = 0; i < 4; i++) AddPointLight(PILLAR_LAMPS[i], Vector3Scale(LampColor(i), 1.6f * sky.lamps), 16.0f);
+    AddPointLight(CrystalPos(), Vector3Scale(V3c(90, 220, 255), 0.5f + 0.9f * sky.night), 10.0f);
+    if (withMuzzle && muzzleFlash > 0) AddPointLight(GunMuzzleWorld(), V3c(255, 200, 120), 9.0f);
+}
+
+static void SetLitUniforms(Vector3 lightDir, Vector3 lightColor, Vector3 ambient, Vector3 viewPos, float fogDensity) {
+    SetShaderValue(litShader, locLightDir, &lightDir, SHADER_UNIFORM_VEC3);
+    SetShaderValue(litShader, locLightColor, &lightColor, SHADER_UNIFORM_VEC3);
+    SetShaderValue(litShader, locAmbient, &ambient, SHADER_UNIFORM_VEC3);
+    SetShaderValue(litShader, locFogColor, &sky.skyHorizon, SHADER_UNIFORM_VEC3);
+    SetShaderValue(litShader, locFogDensity, &fogDensity, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(litShader, locViewPos, &viewPos, SHADER_UNIFORM_VEC3);
+    SetShaderValue(litShader, locNumLights, &numLights, SHADER_UNIFORM_INT);
+    if (numLights > 0) {
+        SetShaderValueV(litShader, locLightPos, lightPos, SHADER_UNIFORM_VEC3, numLights);
+        SetShaderValueV(litShader, locLightCol, lightCol, SHADER_UNIFORM_VEC3, numLights);
+        SetShaderValueV(litShader, locLightRange, lightRange, SHADER_UNIFORM_FLOAT, numLights);
+    }
+}
+
+static void BeginLit(Camera3D cam) {
+    if (!shadersOk) return;
+    SetLitUniforms(sky.lightDir, sky.lightColor, sky.ambient, cam.position, sky.fogDensity);
+    BeginShaderMode(litShader);
+}
+static void EndLit(void) { if (shadersOk) EndShaderMode(); }
+
+// The gun lives in its own "view space", so turn the sun direction into that space
+static void BeginLitGun(Vector3 muzzleLocal) {
+    if (!shadersOk) return;
+    Vector3 fwd = Forward();
+    Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, (Vector3){ 0, 1, 0 }));
+    Vector3 up = Vector3CrossProduct(right, fwd);
+    Vector3 L = sky.lightDir;
+    Vector3 lg = { -Vector3DotProduct(L, right), Vector3DotProduct(L, up), Vector3DotProduct(L, fwd) };
+    numLights = 0;
+    if (muzzleFlash > 0) AddPointLight(muzzleLocal, Vector3Scale(V3c(255, 200, 120), 1.6f), 0.6f);
+    Vector3 amb = Vector3AddValue(Vector3Scale(sky.ambient, 1.15f), 0.06f);
+    SetLitUniforms(lg, sky.lightColor, amb, (Vector3){ 0, 0, 0 }, 0.0f);
+    BeginShaderMode(litShader);
+}
+
+static void DrawSky(Camera3D cam, int w, int h) {
+    if (!shadersOk) {
+        DrawRectangleGradientV(0, 0, w, h, ToColor(sky.skyTop, 1), ToColor(sky.skyHorizon, 1));
+        return;
+    }
+    Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+    Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, cam.up));
+    Vector3 up = Vector3CrossProduct(right, fwd);
+    Vector2 res = { (float)w, (float)h };
+    float tanHalf = tanf(cam.fovy * DEG2RAD * 0.5f), aspect = (float)w / (float)h, t = (float)GetTime();
+    SetShaderValue(skyShader, locRes, &res, SHADER_UNIFORM_VEC2);
+    SetShaderValue(skyShader, locCamFwd, &fwd, SHADER_UNIFORM_VEC3);
+    SetShaderValue(skyShader, locCamRight, &right, SHADER_UNIFORM_VEC3);
+    SetShaderValue(skyShader, locCamUp, &up, SHADER_UNIFORM_VEC3);
+    SetShaderValue(skyShader, locTanHalf, &tanHalf, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(skyShader, locAspect, &aspect, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(skyShader, locSunDir, &sky.sunDir, SHADER_UNIFORM_VEC3);
+    SetShaderValue(skyShader, locSkyTop, &sky.skyTop, SHADER_UNIFORM_VEC3);
+    SetShaderValue(skyShader, locSkyHor, &sky.skyHorizon, SHADER_UNIFORM_VEC3);
+    SetShaderValue(skyShader, locSunCol, &sky.sunColor, SHADER_UNIFORM_VEC3);
+    SetShaderValue(skyShader, locNight, &sky.night, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(skyShader, locTime, &t, SHADER_UNIFORM_FLOAT);
+    BeginShaderMode(skyShader);
+    DrawRectangle(0, 0, w, h, WHITE);
+    EndShaderMode();
 }
 
 // ---------------------------------------------------------------------------
@@ -491,7 +781,7 @@ static void UpdateEnemies(float dt) {
         }
         dir = Vector3Normalize(dir);
 
-        Vector3 step = Vector3Scale(dir, e->speed * dt);
+        Vector3 step = Vector3Scale(dir, e->speed * (1.0f + 0.12f * sky.night) * dt);   // a bit faster at night
         Vector3 np = e->pos;
         bool blocked = false;
         np.x += step.x; if (EnemyBlocked(np, e->radius)) { np.x = e->pos.x; blocked = true; }
@@ -544,6 +834,12 @@ static void ResetGame(void) {
     fireTimer = 0; recoil = 0; muzzleFlash = 0; hurtFlash = 0;
     waveBreak = 0;
     StartWave(1);
+    if (setTimeMode == 0) dayTime = 0.30f;      // every game starts in the morning
+    UpdateSky();
+    wasNight = sky.night > 0.5f;
+    skyBannerTime = 0;
+    gameOverTime = 0;
+    newBest = false;
 }
 
 static void UpdatePlayer(float dt) {
@@ -641,55 +937,193 @@ static void Shoot(void) {
 // ---------------------------------------------------------------------------
 // Drawing
 // ---------------------------------------------------------------------------
-static void DrawWorld(void) {
-    // Floor with a grid
-    DrawPlane((Vector3){ 0, 0, 0 }, (Vector2){ ARENA_HALF * 2, ARENA_HALF * 2 }, (Color){ 22, 24, 38, 255 });
-    for (int i = -20; i <= 20; i += 2) {
-        Color c = (i == 0) ? (Color){ 90, 60, 160, 255 } : (Color){ 45, 50, 85, 255 };
-        DrawLine3D((Vector3){ (float)i, 0.01f, -ARENA_HALF }, (Vector3){ (float)i, 0.01f, ARENA_HALF }, c);
-        DrawLine3D((Vector3){ -ARENA_HALF, 0.01f, (float)i }, (Vector3){ ARENA_HALF, 0.01f, (float)i }, c);
-    }
+static void DrawLitBox(Vector3 c, Vector3 size, Color col) { DrawCubeV(c, size, col); }
 
-    for (int i = 0; i < boxCount; i++) {
-        DrawCubeV(boxes[i].pos, boxes[i].size, boxes[i].color);
-        DrawCubeWiresV(boxes[i].pos, Vector3AddValue(boxes[i].size, 0.01f), (Color){ 120, 220, 255, 120 });
+// Extra detail on each kind of block (lit pass)
+static void DrawBoxDetail(const Box *b, float neon) {
+    Vector3 p = b->pos, sz = b->size;
+    float bottom = p.y - sz.y / 2, top = p.y + sz.y / 2;
+    Color dark = ColorBrightness(b->color, -0.35f);
+    Color neonCyan = EMISSIVE(ColorLerp((Color){ 40, 90, 110, 255 }, (Color){ 0, 230, 255, 255 }, neon));
+    switch (b->kind) {
+    case BOX_WALL: {
+        bool alongX = sz.x > sz.z;
+        // which side faces into the arena
+        float inward = alongX ? (p.z > 0 ? -1.0f : 1.0f) : (p.x > 0 ? -1.0f : 1.0f);
+        float faceOff = (alongX ? sz.z : sz.x) / 2;
+        Vector3 trimC = p, trimS = sz;
+        trimC.y = bottom + 0.2f; trimS.y = 0.4f;
+        if (alongX) trimS.z += 0.2f; else trimS.x += 0.2f;
+        DrawLitBox(trimC, trimS, dark);                                    // base trim
+        float len = alongX ? sz.x : sz.z;
+        for (float t = -len / 2 + 2.5f; t < len / 2 - 1.0f; t += 5.0f) {   // pilasters
+            Vector3 c = p, s = { 0.5f, sz.y, 0.5f };
+            if (alongX) { c.x = t; c.z = p.z + inward * (faceOff + 0.12f); s.z = 0.25f; }
+            else        { c.z = t; c.x = p.x + inward * (faceOff + 0.12f); s.x = 0.25f; }
+            DrawLitBox(c, s, ColorBrightness(b->color, 0.12f));
+        }
+        Vector3 stripC = p, stripS = sz;                                    // glowing strip near the top
+        stripC.y = top - 0.35f; stripS.y = 0.08f;
+        if (alongX) { stripC.z = p.z + inward * (faceOff + 0.01f); stripS.z = 0.04f; }
+        else        { stripC.x = p.x + inward * (faceOff + 0.01f); stripS.x = 0.04f; }
+        DrawLitBox(stripC, stripS, neonCyan);
+        break;
     }
-
-    // Glowing strip along the top of the outer walls
-    float H = ARENA_HALF;
-    Color glow = (Color){ 0, 220, 255, 255 };
-    DrawLine3D((Vector3){ -H, 4, -H }, (Vector3){ H, 4, -H }, glow);
-    DrawLine3D((Vector3){ -H, 4, H }, (Vector3){ H, 4, H }, glow);
-    DrawLine3D((Vector3){ -H, 4, -H }, (Vector3){ -H, 4, H }, glow);
-    DrawLine3D((Vector3){ H, 4, -H }, (Vector3){ H, 4, H }, glow);
+    case BOX_PILLAR: {
+        DrawLitBox((Vector3){ p.x, bottom + 0.25f, p.z }, (Vector3){ sz.x + 0.5f, 0.5f, sz.z + 0.5f }, dark);   // base
+        DrawLitBox((Vector3){ p.x, top - 0.15f, p.z }, (Vector3){ sz.x + 0.35f, 0.3f, sz.z + 0.35f }, dark);    // cap
+        DrawLitBox((Vector3){ p.x, p.y, p.z }, (Vector3){ sz.x + 0.04f, 0.1f, sz.z + 0.04f }, neonCyan);       // band
+        break;
+    }
+    case BOX_CRATE: {
+        for (int k = 0; k < 2; k++) {
+            float y = bottom + sz.y * (k == 0 ? 0.22f : 0.78f);
+            DrawLitBox((Vector3){ p.x, y, p.z }, (Vector3){ sz.x + 0.06f, 0.12f, sz.z + 0.06f }, ColorBrightness(b->color, -0.45f));
+        }
+        DrawLitBox((Vector3){ p.x, top + 0.01f, p.z }, (Vector3){ sz.x - 0.3f, 0.02f, sz.z - 0.3f }, ColorBrightness(b->color, 0.15f));
+        break;
+    }
+    case BOX_DAIS: {
+        DrawLitBox((Vector3){ p.x, top + 0.02f, p.z }, (Vector3){ sz.x - 0.6f, 0.04f, sz.z - 0.6f }, ColorBrightness(b->color, 0.18f));
+        DrawLitBox((Vector3){ p.x, bottom + 0.15f, p.z }, (Vector3){ sz.x + 0.3f, 0.3f, sz.z + 0.3f }, dark);
+        break;
+    }
+    case BOX_SEGMENT: {
+        DrawLitBox((Vector3){ p.x, top + 0.04f, p.z }, (Vector3){ sz.x, 0.08f, sz.z + 0.1f }, neonCyan);
+        break;
+    }
+    }
 }
 
-static void DrawEnemies(void) {
+// The floating crystal "Prism" you are guarding, above the centre platform
+static void DrawCrystalLit(void) {
+    Vector3 c = CrystalPos();
+    float spin = (float)GetTime() * 40.0f;
+    rlPushMatrix();
+    rlTranslatef(c.x, c.y, c.z);
+    rlRotatef(spin, 0, 1, 0);
+    Color crystal = (Color){ 150, 240, 255, 255 };
+    DrawCylinderEx((Vector3){ 0, 0, 0 }, (Vector3){ 0, 1.0f, 0 }, 0.6f, 0.0f, 4, crystal);
+    DrawCylinderEx((Vector3){ 0, 0, 0 }, (Vector3){ 0, -1.0f, 0 }, 0.6f, 0.0f, 4, ColorBrightness(crystal, -0.2f));
+    rlPopMatrix();
+}
+
+static void DrawWorldLit(void) {
+    // Floor tiles (a soft checkerboard)
+    for (int x = -10; x < 10; x++) for (int z = -10; z < 10; z++) {
+        Color tile = ((x + z) & 1) ? (Color){ 52, 56, 78, 255 } : (Color){ 46, 50, 70, 255 };
+        DrawPlane((Vector3){ x * 2.0f + 1, 0, z * 2.0f + 1 }, (Vector2){ 2, 2 }, tile);
+    }
+    float neon = NeonLevel();
+    for (int i = 0; i < boxCount; i++) {
+        DrawCubeV(boxes[i].pos, boxes[i].size, boxes[i].color);
+        DrawBoxDetail(&boxes[i], neon);
+    }
+    // Pillar lamps: dark by day, glowing at night
+    for (int i = 0; i < 4; i++) {
+        Color off = (Color){ 70, 74, 90, 255 };
+        Color on = ToColor(LampColor(i), 1.0f);
+        Color c = sky.lamps > 0.05f ? EMISSIVE(ColorLerp(off, on, sky.lamps)) : off;
+        DrawCubeV(PILLAR_LAMPS[i], (Vector3){ 0.6f, 0.3f, 0.6f }, c);
+    }
+    DrawCrystalLit();
+}
+
+// Unlit glowing extras: grid lines, edges, lamp halos, crystal aura
+static void DrawWorldGlow(void) {
+    float neon = NeonLevel();
+    Color grid = Fade((Color){ 90, 110, 190, 255 }, 0.18f + 0.35f * neon);
+    Color mid = Fade((Color){ 160, 90, 255, 255 }, 0.3f + 0.5f * neon);
+    for (int i = -20; i <= 20; i += 2) {
+        Color c = (i == 0) ? mid : grid;
+        DrawLine3D((Vector3){ (float)i, 0.012f, -ARENA_HALF }, (Vector3){ (float)i, 0.012f, ARENA_HALF }, c);
+        DrawLine3D((Vector3){ -ARENA_HALF, 0.012f, (float)i }, (Vector3){ ARENA_HALF, 0.012f, (float)i }, c);
+    }
+    // Rings on the floor around the centre platform
+    DrawCircle3D((Vector3){ 0, 0.015f, 0 }, 5.0f, (Vector3){ 1, 0, 0 }, 90, Fade((Color){ 255, 90, 200, 255 }, 0.3f + 0.6f * neon));
+    DrawCircle3D((Vector3){ 0, 0.015f, 0 }, 5.4f, (Vector3){ 1, 0, 0 }, 90, Fade((Color){ 0, 230, 255, 255 }, 0.25f + 0.5f * neon));
+
+    Color edge = Fade((Color){ 120, 220, 255, 255 }, 0.12f + 0.35f * neon);
+    for (int i = 0; i < boxCount; i++)
+        if (boxes[i].kind != BOX_WALL) DrawCubeWiresV(boxes[i].pos, Vector3AddValue(boxes[i].size, 0.02f), edge);
+
+    // Neon line along the top of the outer walls
+    float H = ARENA_HALF;
+    Color glow = Fade((Color){ 0, 220, 255, 255 }, 0.4f + 0.6f * neon);
+    DrawLine3D((Vector3){ -H, 4.02f, -H }, (Vector3){ H, 4.02f, -H }, glow);
+    DrawLine3D((Vector3){ -H, 4.02f, H }, (Vector3){ H, 4.02f, H }, glow);
+    DrawLine3D((Vector3){ -H, 4.02f, -H }, (Vector3){ -H, 4.02f, H }, glow);
+    DrawLine3D((Vector3){ H, 4.02f, -H }, (Vector3){ H, 4.02f, H }, glow);
+
+    // Crystal orbit rings
+    Vector3 c = CrystalPos();
+    DrawCircle3D(c, 1.5f, (Vector3){ 1, 0, 0.3f }, 80 + (float)GetTime() * 25, Fade((Color){ 255, 220, 120, 255 }, 0.7f));
+    DrawCircle3D(c, 1.7f, (Vector3){ 0.3f, 0, 1 }, 70 - (float)GetTime() * 30, Fade((Color){ 0, 230, 255, 255 }, 0.5f));
+}
+
+// Soft additive glows (lamps, crystal, shard eyes, muzzle flash), hidden when behind walls
+static void DrawGlowSprite(Camera3D cam, Vector3 p, float worldRadius, Color c, float alpha) {
+    if (alpha <= 0.01f) return;
+    Vector3 to = Vector3Subtract(p, cam.position);
+    Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+    float depth = Vector3DotProduct(to, fwd), dist = Vector3Length(to);
+    if (depth < 0.3f) return;
+    Ray ray = { cam.position, Vector3Scale(to, 1.0f / dist) };
+    for (int i = 0; i < boxCount; i++) {
+        RayCollision rc = GetRayCollisionBox(ray, BoxBounds(&boxes[i]));
+        if (rc.hit && rc.distance < dist - worldRadius * 0.5f) return;
+    }
+    Vector2 sp = GetWorldToScreenEx(p, cam, ViewW(), ViewH());
+    float r = worldRadius / (depth * tanf(cam.fovy * DEG2RAD * 0.5f)) * ViewH() * 0.5f;
+    if (r < 2) return;
+    DrawCircleGradient(sp, r, Fade(c, alpha), Fade(c, 0.0f));
+}
+
+static void DrawGlows(Camera3D cam) {
+    BeginBlendMode(BLEND_ADDITIVE);
+    for (int i = 0; i < 4; i++)
+        DrawGlowSprite(cam, PILLAR_LAMPS[i], 2.2f, ToColor(LampColor(i), 1.0f), 0.55f * sky.lamps);
+    DrawGlowSprite(cam, CrystalPos(), 2.6f, (Color){ 90, 220, 255, 255 }, 0.18f + 0.35f * sky.night);
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        if (!enemies[i].active) continue;
+        Color c = enemies[i].runner ? (Color){ 255, 70, 120, 255 } : (Color){ 60, 240, 220, 255 };
+        DrawGlowSprite(cam, enemies[i].pos, enemies[i].radius * 2.2f, c, 0.10f + 0.40f * sky.night);
+    }
+    EndBlendMode();
+}
+
+static float EnemyScale(const Enemy *e) { return e->spawnTime > 0 ? 1.0f - e->spawnTime / 0.6f : 1.0f; }
+
+static void DrawEnemiesLit(void) {
     float time = (float)GetTime();
     for (int i = 0; i < MAX_ENEMIES; i++) {
         Enemy *e = &enemies[i];
         if (!e->active) continue;
-        float scale = e->spawnTime > 0 ? 1.0f - e->spawnTime / 0.6f : 1.0f;
-        float r = e->radius * scale;
+        float r = e->radius * EnemyScale(e);
         Color body = e->runner ? (Color){ 230, 50, 90, 255 } : (Color){ 30, 200, 180, 255 };
-        if (e->hitFlash > 0) body = WHITE;
+        if (e->hitFlash > 0) body = EMISSIVE(WHITE);
+        DrawSphereEx(e->pos, r * 0.75f, 8, 10, body);
 
-        DrawSphere(e->pos, r * 0.75f, body);
-        DrawSphereWires(e->pos, r, 6, 8, Fade(body, 0.5f));
-
-        // Orbiting prism shards
+        // Orbiting prism shards and the eye glow
         for (int k = 0; k < 3; k++) {
             float a = time * (e->runner ? 6 : 2.5f) + k * 2.094f;
             Vector3 sp = { e->pos.x + cosf(a) * r * 1.4f, e->pos.y + sinf(a * 1.3f) * 0.2f, e->pos.z + sinf(a) * r * 1.4f };
-            DrawCubeV(sp, (Vector3){ 0.14f, 0.14f, 0.14f }, (Color){ 255, 220, 120, 255 });
+            DrawCubeV(sp, (Vector3){ 0.14f, 0.14f, 0.14f }, EMISSIVE(((Color){ 255, 220, 120, 255 })));
         }
-
-        // Eye facing the player
         Vector3 toP = Vector3Normalize(Vector3Subtract(EyePos(), e->pos));
-        DrawSphere(Vector3Add(e->pos, Vector3Scale(toP, r * 0.72f)), r * 0.22f, (Color){ 255, 250, 200, 255 });
+        DrawSphere(Vector3Add(e->pos, Vector3Scale(toP, r * 0.72f)), r * 0.22f, EMISSIVE(((Color){ 255, 250, 200, 255 })));
+    }
+}
 
-        // Shadow on the floor
-        DrawCylinder((Vector3){ e->pos.x, 0.02f, e->pos.z }, r * 0.8f, r * 0.8f, 0.01f, 12, (Color){ 0, 0, 0, 90 });
+static void DrawEnemiesGlow(void) {
+    float shadowA = 0.25f + 0.35f * Clamp(sky.day, 0, 1);
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        Enemy *e = &enemies[i];
+        if (!e->active) continue;
+        float r = e->radius * EnemyScale(e);
+        Color body = e->runner ? (Color){ 255, 70, 120, 255 } : (Color){ 60, 240, 220, 255 };
+        DrawSphereWires(e->pos, r, 6, 8, Fade(body, 0.35f + 0.35f * sky.night));
+        DrawCylinder((Vector3){ e->pos.x, 0.02f, e->pos.z }, r * 0.8f, r * 0.8f, 0.01f, 12, Fade(BLACK, shadowA));
     }
 }
 
@@ -743,6 +1177,11 @@ static void GunTube(Vector3 o, float f0, float f1, float rad, Color c) {
     DrawCylinderEx(GV(o.x, o.y + 0.01f * GS, o.z + f0 * GS), GV(o.x, o.y + 0.01f * GS, o.z + f1 * GS), rad * GS, rad * GS, 12, c);
 }
 
+static Vector3 GunMuzzleLocal(void) {
+    Vector3 o = GunOrigin();
+    return GV(o.x, o.y + 0.01f * GS, o.z + 0.47f * GS);
+}
+
 static void DrawGun3D(void) {
     Vector3 o = GunOrigin();
     Color body   = (Color){ 58, 64, 96, 255 };
@@ -752,33 +1191,75 @@ static void DrawGun3D(void) {
     Color cell   = (Color){ 255, 150, 60, 255 };
 
     GunBox(o, 0, 0, 0,            0.11f, 0.11f, 0.38f, body);     // receiver
-    DrawCubeWiresV(GV(o.x, o.y, o.z), (Vector3){ 0.112f * GS, 0.112f * GS, 0.382f * GS }, Fade(glow, 0.35f));
+    DrawCubeWiresV(GV(o.x, o.y, o.z), (Vector3){ 0.112f * GS, 0.112f * GS, 0.382f * GS }, EMISSIVE(ColorLerp(body, glow, 0.35f)));
     GunBox(o, 0, 0.07f, 0.03f,    0.08f, 0.04f, 0.30f, shroud);   // top shroud
-    GunBox(o, -0.057f, 0.01f, 0.02f, 0.006f, 0.025f, 0.26f, glow); // glow strips
-    GunBox(o,  0.057f, 0.01f, 0.02f, 0.006f, 0.025f, 0.26f, glow);
-    GunBox(o, 0, 0.10f, -0.10f,   0.03f, 0.02f, 0.02f, glow);     // rear sight
-    GunBox(o, 0, 0.10f, 0.15f,    0.012f, 0.03f, 0.012f, glow);   // front sight
+    Color glowE = EMISSIVE(glow);
+    GunBox(o, -0.057f, 0.01f, 0.02f, 0.006f, 0.025f, 0.26f, glowE); // glow strips
+    GunBox(o,  0.057f, 0.01f, 0.02f, 0.006f, 0.025f, 0.26f, glowE);
+    GunBox(o, 0, 0.10f, -0.10f,   0.03f, 0.02f, 0.02f, glowE);     // rear sight
+    GunBox(o, 0, 0.10f, 0.15f,    0.012f, 0.03f, 0.012f, glowE);   // front sight
     GunBox(o, 0, -0.11f, -0.08f,  0.07f, 0.14f, 0.08f, dark);     // grip
     GunBox(o, 0, -0.075f, 0.02f,  0.02f, 0.035f, 0.08f, dark);    // trigger guard
-    GunBox(o, 0.064f, -0.01f, -0.08f, 0.03f, 0.06f, 0.10f, cell); // energy cell
+    GunBox(o, 0.064f, -0.01f, -0.08f, 0.03f, 0.06f, 0.10f, EMISSIVE(cell)); // energy cell
 
     GunTube(o, 0.19f, 0.40f, 0.030f, dark);                       // barrel
     for (int i = 0; i < 3; i++) {                                 // glowing coils
         float f = 0.24f + i * 0.05f;
         float pulse = 0.6f + 0.4f * sinf((float)GetTime() * 6 + i);
-        GunTube(o, f - 0.008f, f + 0.008f, 0.042f, Fade(glow, pulse));
+        GunTube(o, f - 0.008f, f + 0.008f, 0.042f, EMISSIVE(ColorLerp((Color){ 20, 70, 90, 255 }, glow, pulse)));
     }
     GunTube(o, 0.40f, 0.43f, 0.038f, shroud);                     // muzzle cap
 
     if (muzzleFlash > 0) {
         Vector3 m = GV(o.x, o.y + 0.01f * GS, o.z + 0.47f * GS);
-        DrawSphere(m, 0.06f * GS, Fade((Color){ 255, 210, 110, 255 }, 0.85f));
-        DrawSphere(m, 0.035f * GS, WHITE);
+        DrawSphere(m, 0.06f * GS, EMISSIVE(((Color){ 255, 210, 110, 255 })));
+        DrawSphere(m, 0.035f * GS, EMISSIVE(WHITE));
     }
+}
+
+// Small clock showing the time of day with a sun or moon
+static void DrawClock(int x, int y) {
+    Color panel = (Color){ 12, 14, 28, 200 };
+    DrawRectangleRounded((Rectangle){ (float)x, (float)y, 150, 34 }, 0.5f, 8, panel);
+    int hours = (int)(dayTime * 24.0f) % 24, mins = ((int)(dayTime * 24.0f * 60.0f) % 60) / 10 * 10;
+    bool night = sky.night > 0.5f;
+    Vector2 ic = { x + 20.0f, y + 17.0f };
+    if (!night) {
+        Color sun = (Color){ 255, 205, 90, 255 };
+        for (int k = 0; k < 8; k++) {
+            float a = k * PI / 4 + (float)GetTime() * 0.5f;
+            DrawLineEx((Vector2){ ic.x + cosf(a) * 9, ic.y + sinf(a) * 9 }, (Vector2){ ic.x + cosf(a) * 13, ic.y + sinf(a) * 13 }, 2, sun);
+        }
+        DrawCircleV(ic, 7, sun);
+    } else {
+        DrawCircleV(ic, 10, (Color){ 225, 232, 255, 255 });
+        DrawCircleV((Vector2){ ic.x + 5, ic.y - 4 }, 9, (Color){ 12, 14, 28, 255 });
+    }
+    const char *label = sky.twilight > 0.5f ? (dayTime < 0.5f ? "DAWN" : "DUSK") : (night ? "NIGHT" : "DAY");
+    DrawText(TextFormat("%02d:%02d", hours, mins), x + 40, y + 8, 20, WHITE);
+    DrawText(label, x + 104, y + 10, 16, night ? (Color){ 170, 180, 255, 255 } : (Color){ 255, 220, 120, 255 });
+}
+
+static void DrawVignette(void) {
+    int w = ViewW(), h = ViewH();
+    Color edge = Fade(BLACK, 0.35f);
+    DrawRectangleGradientV(0, 0, w, h / 6, edge, BLANK);
+    DrawRectangleGradientV(0, h - h / 6, w, h / 6, BLANK, edge);
+    DrawRectangleGradientH(0, 0, w / 8, h, edge, BLANK);
+    DrawRectangleGradientH(w - w / 8, 0, w / 8, h, BLANK, edge);
 }
 
 static void DrawHUD(void) {
     int w = ViewW(), h = ViewH();
+    if (dev.mobile) DrawClock(w - 250, 18); else DrawClock(w - 170, 40);
+    if (skyBannerTime > 0) {
+        const char *t = skyBanner;
+        int tw = MeasureText(t, 28);
+        Color c = sky.night > 0.5f ? (Color){ 170, 180, 255, 255 } : (Color){ 255, 200, 120, 255 };
+        float fade = Clamp(skyBannerTime, 0, 1);
+        DrawRectangleRounded((Rectangle){ w / 2.0f - tw / 2.0f - 18, h / 2.0f + 90, tw + 36.0f, 44 }, 0.5f, 8, Fade(BLACK, 0.55f * fade));
+        DrawText(t, w / 2 - tw / 2, h / 2 + 98, 28, Fade(c, fade));
+    }
     int cx = w / 2, cy = h / 2;
 
     // Crosshair (opens up a bit after each shot)
@@ -828,46 +1309,251 @@ static void DrawCenteredText(const char *t, int y, int size, Color c) {
     DrawText(t, ViewW() / 2 - MeasureText(t, size) / 2, y, size, c);
 }
 
-// Pause menu buttons
-static const char *pauseItems[] = { "RESUME", "RESTART", "QUIT" };
-#define PAUSE_ITEMS 3
-static int pauseSelected = 0;
+// ---------------------------------------------------------------------------
+// Settings and best score, saved in a small text file next to the game
+// ---------------------------------------------------------------------------
+static int setSens = 5;          // look speed 1..10
+static int setVolume = 8;        // sound 0..10
+static bool setShowFps = true;   // (time-of-day setting lives with the sky code)
+static int bestScore = 0, bestWave = 0;
 
-static Rectangle PauseButton(int i) {
-    float w = 320, h = 56;
-    return (Rectangle){ ViewW() / 2 - w / 2, ViewH() / 2 - 40 + i * 72.0f, w, h };
+static float baseLookSens;
+
+static const char *SavePath(void) { return TextFormat("%sprism-warden-save.txt", GetApplicationDirectory()); }
+
+static void ApplySettings(void) {
+    dev.lookSens = baseLookSens * setSens / 5.0f;
+    if (audioOk) SetMasterVolume(setVolume / 10.0f);
 }
 
-// Returns which button was chosen this frame (-1 for none)
-static int UpdatePauseMenu(void) {
+static void SaveGameData(void) {
+    char buf[256];
+    snprintf(buf, sizeof(buf), "best_score %d\nbest_wave %d\nlook_speed %d\nvolume %d\nshow_fps %d\ntime_mode %d\n",
+             bestScore, bestWave, setSens, setVolume, setShowFps ? 1 : 0, setTimeMode);
+    SaveFileText(SavePath(), buf);
+}
+
+static int ReadKey(const char *text, const char *key, int fallback) {
+    const char *at = strstr(text, key);
+    int v;
+    if (at && sscanf(at + strlen(key), " %d", &v) == 1) return v;
+    return fallback;
+}
+
+static void LoadGameData(void) {
+    const char *path = SavePath();
+    if (!FileExists(path)) return;
+    char *text = LoadFileText(path);
+    if (!text) return;
+    bestScore  = ReadKey(text, "best_score", 0);
+    bestWave   = ReadKey(text, "best_wave", 0);
+    setSens    = (int)Clamp((float)ReadKey(text, "look_speed", setSens), 1, 10);
+    setVolume  = (int)Clamp((float)ReadKey(text, "volume", setVolume), 0, 10);
+    setShowFps = ReadKey(text, "show_fps", setShowFps ? 1 : 0) != 0;
+    setTimeMode = (int)Clamp((float)ReadKey(text, "time_mode", setTimeMode), 0, 2);
+    UnloadFileText(text);
+}
+
+// ---------------------------------------------------------------------------
+// Buttons shared by the home screen, pause menu and game-over screen.
+// Mouse, keyboard (arrows / W S / Enter) and touch all work.
+// ---------------------------------------------------------------------------
+static int menuSelected = 0;
+static Vector2 lastPointer = { -1, -1 };
+
+static Rectangle MenuRect(int i, float top, float w) {
+    return (Rectangle){ ViewW() / 2.0f - w / 2, top + i * 64.0f, w, 52 };
+}
+
+// Returns the button chosen this frame, or -1. For settings rows, *side says
+// whether to go down (-1: left arrow / left part clicked) or up (+1).
+static int UpdateMenu(int count, float top, float w, int *side) {
+    if (menuSelected >= count) menuSelected = 0;
     Vector2 m = ToView(GetMousePosition());
-    for (int i = 0; i < PAUSE_ITEMS; i++) {
-        if (CheckCollisionPointRec(m, PauseButton(i))) {
-            pauseSelected = i;
-            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return i;
+    bool moved = Vector2Distance(m, lastPointer) > 0.5f;
+    lastPointer = m;
+    for (int i = 0; i < count; i++) {
+        Rectangle r = MenuRect(i, top, w);
+        if (!CheckCollisionPointRec(m, r)) continue;
+        if (moved) menuSelected = i;
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            menuSelected = i;
+            if (side) *side = (m.x < r.x + r.width * 0.3f) ? -1 : 1;
+            return i;
         }
     }
-    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) pauseSelected = (pauseSelected + 1) % PAUSE_ITEMS;
-    if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) pauseSelected = (pauseSelected + PAUSE_ITEMS - 1) % PAUSE_ITEMS;
-    if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)) return pauseSelected;
-    if (IsKeyPressed(KEY_ESCAPE)) return 0;   // Esc again resumes
-    if (IsKeyPressed(KEY_R)) return 1;
-    if (IsKeyPressed(KEY_Q)) return 2;
+    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) menuSelected = (menuSelected + 1) % count;
+    if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) menuSelected = (menuSelected + count - 1) % count;
+    if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)) { if (side) *side = 1; return menuSelected; }
+    if (side && (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)))  { *side = -1; return menuSelected; }
+    if (side && (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D))) { *side = 1;  return menuSelected; }
     return -1;
 }
 
+static void DrawMenu(const char **items, int count, float top, float w) {
+    for (int i = 0; i < count; i++) {
+        Rectangle r = MenuRect(i, top, w);
+        bool sel = (i == menuSelected);
+        if (sel) DrawRectangleRounded((Rectangle){ r.x - 4, r.y - 4, r.width + 8, r.height + 8 }, 0.35f, 8, Fade((Color){ 0, 230, 255, 255 }, 0.25f));
+        DrawRectangleRounded(r, 0.3f, 8, sel ? (Color){ 0, 180, 210, 255 } : Fade((Color){ 40, 46, 70, 255 }, 0.92f));
+        DrawRectangleRoundedLines(r, 0.3f, 8, (Color){ 120, 220, 255, 255 });
+        int tw = MeasureText(items[i], 28);
+        DrawText(items[i], (int)(r.x + r.width / 2 - tw / 2), (int)(r.y + 12), 28, sel ? BLACK : WHITE);
+    }
+}
+
+static void GoToMenu(void) { menuSelected = 0; lastPointer = ToView(GetMousePosition()); }
+
+// ---------------------------------------------------------------------------
+// Home screen
+// ---------------------------------------------------------------------------
+typedef enum { HOME_MAIN, HOME_HELP, HOME_SETTINGS } HomePage;
+static HomePage homePage = HOME_MAIN;
+
+static const char *homeItems[] = { "PLAY", "HOW TO PLAY", "SETTINGS", "QUIT" };
+#define HOME_ITEMS 4
+static float HomeMenuTop(void) { return ViewH() / 2.0f - 40; }
+
+static void DrawGlowTitle(const char *t, int y, int size) {
+    float pulse = 0.5f + 0.5f * sinf((float)GetTime() * 2.0f);
+    int x = ViewW() / 2 - MeasureText(t, size) / 2;
+    for (int i = 3; i >= 1; i--)
+        DrawText(t, x, y + i * 2, size, Fade((Color){ 255, 60, 140, 255 }, 0.18f));
+    DrawText(t, x - 2, y, size, Fade((Color){ 255, 220, 120, 255 }, 0.35f + 0.25f * pulse));
+    DrawText(t, x, y - 2, size, (Color){ 0, 230, 255, 255 });
+}
+
+static void DrawHome(void) {
+    int w = ViewW(), h = ViewH();
+    DrawRectangleGradientV(0, 0, w, h, Fade(BLACK, 0.25f), Fade((Color){ 10, 5, 30, 255 }, 0.8f));
+
+    int titleY = (int)(h * 0.10f);
+    DrawGlowTitle("PRISM WARDEN", titleY, 84);
+    DrawCenteredText("Hold the arena against the shard waves", titleY + 96, 24, (Color){ 220, 220, 255, 255 });
+    int lineW = 420;
+    DrawRectangle(w / 2 - lineW / 2, titleY + 132, lineW, 2, Fade((Color){ 0, 230, 255, 255 }, 0.6f));
+
+    float top = HomeMenuTop();
+    if (homePage == HOME_MAIN) {
+        DrawMenu(homeItems, HOME_ITEMS, top, 340);
+    } else if (homePage == HOME_HELP) {
+        Rectangle panel = { w / 2.0f - 380, top - 50, 760, 270 };
+        DrawRectangleRounded(panel, 0.08f, 8, Fade((Color){ 15, 18, 35, 255 }, 0.92f));
+        DrawRectangleRoundedLines(panel, 0.08f, 8, (Color){ 120, 220, 255, 255 });
+        int x = (int)panel.x + 30, y = (int)panel.y + 22;
+        DrawText("GOAL", x, y, 22, (Color){ 0, 230, 255, 255 });
+        DrawText("Survive the waves. Clearing a wave heals you +20.", x + 120, y, 22, WHITE); y += 36;
+        DrawCircle(x + 10, y + 10, 9, (Color){ 30, 200, 180, 255 });
+        DrawText("Teal shard: slow, takes a few hits. 100 points.", x + 30, y, 22, WHITE); y += 32;
+        DrawCircle(x + 10, y + 10, 7, (Color){ 230, 50, 90, 255 });
+        DrawText("Red shard (wave 2+): fast, one hit. 150 points.", x + 30, y, 22, WHITE); y += 44;
+        DrawText("CONTROLS", x, y, 22, (Color){ 0, 230, 255, 255 }); y += 32;
+        if (dev.mobile) {
+            DrawText("Left thumb: move      Right thumb: look", x, y, 22, WHITE); y += 30;
+            DrawText("FIRE: shoot (slide to aim)      JUMP: jump", x, y, 22, WHITE); y += 30;
+            DrawText("Pause button: top right", x, y, 22, WHITE);
+        } else {
+            DrawText("Mouse: look      W A S D: move      Space: jump", x, y, 22, WHITE); y += 30;
+            DrawText("Left click: shoot (hold for rapid fire)", x, y, 22, WHITE); y += 30;
+            DrawText("Esc: pause menu", x, y, 22, WHITE);
+        }
+        const char *back[] = { "BACK" };
+        menuSelected = 0;
+        DrawMenu(back, 1, panel.y + panel.height + 16, 240);
+    } else {
+        static char row0[48], row1[48], row2[48], row3[48];
+        snprintf(row0, sizeof(row0), "LOOK SPEED   <  %d  >", setSens);
+        snprintf(row1, sizeof(row1), "SOUND   <  %d  >", setVolume);
+        snprintf(row2, sizeof(row2), "SHOW FPS   <  %s  >", setShowFps ? "ON" : "OFF");
+        snprintf(row3, sizeof(row3), "TIME OF DAY   <  %s  >", timeModeNames[setTimeMode]);
+        const char *items[] = { row0, row1, row2, row3, "BACK" };
+        DrawMenu(items, 5, top - 50, 440);
+        DrawCenteredText(dev.mobile ? "Tap the left or right side of a setting to change it"
+                                    : "Click left/right side, or use the arrow keys",
+                         (int)top - 50 + 5 * 64 + 6, 18, (Color){ 180, 200, 220, 255 });
+    }
+
+    // Footer: best score and detected device
+    if (bestScore > 0)
+        DrawCenteredText(TextFormat("BEST SCORE %d   -   BEST WAVE %d", bestScore, bestWave), h - 92, 24, (Color){ 255, 220, 120, 255 });
+    DrawCenteredText(TextFormat("Device detected: %s", dev.name), h - 58, 20, (Color){ 120, 255, 180, 255 });
+    DrawCenteredText(TextFormat("Settings: %s", dev.settings), h - 32, 16, (Color){ 160, 180, 200, 255 });
+}
+
+// Returns true when the player asked to quit the game
+static bool UpdateHome(bool *startGame) {
+    bool back = IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACK);
+    float top = HomeMenuTop();
+    if (homePage == HOME_MAIN) {
+        if (back) return true;
+        int c = UpdateMenu(HOME_ITEMS, top, 340, NULL);
+        if (c == 0) *startGame = true;
+        else if (c == 1) { homePage = HOME_HELP; GoToMenu(); }
+        else if (c == 2) { homePage = HOME_SETTINGS; GoToMenu(); }
+        else if (c == 3) return true;
+    } else if (homePage == HOME_HELP) {
+        int c = UpdateMenu(1, top - 50 + 270 + 16, 240, NULL);   // matches the BACK button in DrawHome
+        if (c == 0 || back) { homePage = HOME_MAIN; GoToMenu(); menuSelected = 1; }
+    } else {
+        int side = 1;
+        int c = UpdateMenu(5, top - 50, 440, &side);
+        if (c == 0) setSens = (int)Clamp((float)(setSens + side), 1, 10);
+        if (c == 1) setVolume = (int)Clamp((float)(setVolume + side), 0, 10);
+        if (c == 2) setShowFps = !setShowFps;
+        if (c == 3) { setTimeMode = (setTimeMode + (side > 0 ? 1 : 2)) % 3; if (setTimeMode == 0) dayTime = 0.30f; }
+        if (c >= 0 && c <= 3) { ApplySettings(); SaveGameData(); if (c == 1) Play(sndHit); }
+        if (c == 4 || back) { homePage = HOME_MAIN; GoToMenu(); menuSelected = 2; }
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Pause menu and game-over screen
+// ---------------------------------------------------------------------------
+static const char *pauseItems[] = { "RESUME", "RESTART", "HOME SCREEN", "QUIT GAME" };
+#define PAUSE_ITEMS 4
+static float PauseTop(void) { return ViewH() / 2.0f - 60; }
+
 static void DrawPauseMenu(void) {
     DrawRectangle(0, 0, ViewW(), ViewH(), Fade((Color){ 5, 5, 20, 255 }, 0.7f));
-    DrawCenteredText("PAUSED", ViewH() / 2 - 150, 70, (Color){ 0, 230, 255, 255 });
-    for (int i = 0; i < PAUSE_ITEMS; i++) {
-        Rectangle r = PauseButton(i);
-        bool sel = (i == pauseSelected);
-        DrawRectangleRounded(r, 0.3f, 8, sel ? (Color){ 0, 180, 210, 255 } : (Color){ 40, 46, 70, 255 });
-        DrawRectangleRoundedLines(r, 0.3f, 8, (Color){ 120, 220, 255, 255 });
-        int tw = MeasureText(pauseItems[i], 30);
-        DrawText(pauseItems[i], (int)(r.x + r.width / 2 - tw / 2), (int)(r.y + 13), 30, sel ? BLACK : WHITE);
+    DrawCenteredText("PAUSED", (int)PauseTop() - 110, 70, (Color){ 0, 230, 255, 255 });
+    DrawMenu(pauseItems, PAUSE_ITEMS, PauseTop(), 340);
+    if (!dev.mobile) DrawCenteredText("ESC resume   R restart   H home   Q quit", (int)PauseTop() + 4 * 64 + 10, 20, (Color){ 200, 200, 230, 255 });
+}
+
+static int UpdatePauseMenu(void) {
+    int c = UpdateMenu(PAUSE_ITEMS, PauseTop(), 340, NULL);
+    if (c >= 0) return c;
+    if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACK)) return 0;
+    if (IsKeyPressed(KEY_R)) return 1;
+    if (IsKeyPressed(KEY_H)) return 2;
+    if (IsKeyPressed(KEY_Q)) return 3;
+    return -1;
+}
+
+static const char *overItems[] = { "PLAY AGAIN", "HOME SCREEN" };
+static float OverTop(void) { return ViewH() / 2.0f + 40; }
+
+static void DrawGameOver(void) {
+    DrawRectangle(0, 0, ViewW(), ViewH(), Fade((Color){ 40, 0, 10, 255 }, 0.7f));
+    int y = (int)OverTop() - 210;
+    DrawCenteredText("THE ARENA FELL", y, 70, (Color){ 255, 80, 100, 255 });
+    DrawCenteredText(TextFormat("Score %d     Wave %d     Shards destroyed %d", score, wave, kills), y + 95, 28, WHITE);
+    if (newBest) DrawCenteredText("NEW BEST SCORE!", y + 140, 30, (Color){ 255, 220, 120, 255 });
+    else if (bestScore > 0) DrawCenteredText(TextFormat("Best: %d", bestScore), y + 140, 24, (Color){ 200, 200, 230, 255 });
+    if (gameOverTime > 0.8f) {
+        DrawMenu(overItems, 2, OverTop(), 340);
+        if (!dev.mobile) DrawCenteredText("R play again   ESC home screen", (int)OverTop() + 2 * 64 + 10, 20, (Color){ 200, 200, 230, 255 });
     }
-    if (!dev.mobile) DrawCenteredText("ESC resume   R restart   Q quit", ViewH() / 2 + 180, 20, (Color){ 200, 200, 230, 255 });
+}
+
+static int UpdateGameOver(void) {
+    if (gameOverTime <= 0.8f) return -1;   // short delay so a held button doesn't skip this screen
+    int c = UpdateMenu(2, OverTop(), 340, NULL);
+    if (c >= 0) return c;
+    if (IsKeyPressed(KEY_R)) return 0;
+    if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_H) || IsKeyPressed(KEY_BACK)) return 1;
+    return -1;
 }
 
 // ---------------------------------------------------------------------------
@@ -881,6 +1567,7 @@ int main(int argc, char **argv) {
     const char *shotFile = NULL;
     for (int i = 1; i + 1 < argc; i++) if (strcmp(argv[i], "--shot") == 0) shotFile = argv[i + 1];
     int frameNo = 0;
+    autoTest = shotFile != NULL;
 
     unsigned int flags = FLAG_VSYNC_HINT;
     if (dev.msaa) flags |= FLAG_MSAA_4X_HINT;
@@ -904,6 +1591,12 @@ int main(int argc, char **argv) {
         SetSoundVolume(sndShot, 0.5f);
     }
 
+    baseLookSens = dev.lookSens;
+    setShowFps = !dev.mobile;
+    LoadGameData();
+    ApplySettings();
+
+    LoadGraphics();
     BuildArena();
     ResetGame();
 
@@ -922,7 +1615,21 @@ int main(int argc, char **argv) {
     SetExitKey(KEY_NULL);             // Esc is handled by the game (pause / quit)
     bool quit = false;
 
-    if (shotFile) { ResetGame(); state = STATE_PLAY; }
+    // "--shot file.png --home help" captures a home screen page instead (main, help or settings)
+    bool shotHome = false;
+    for (int i = 1; i < argc; i++) if (strcmp(argv[i], "--home") == 0) {
+        shotHome = true;
+        if (i + 1 < argc && strcmp(argv[i + 1], "help") == 0) homePage = HOME_HELP;
+        if (i + 1 < argc && strcmp(argv[i + 1], "settings") == 0) homePage = HOME_SETTINGS;
+    }
+    if (shotFile && !shotHome) { ResetGame(); state = STATE_PLAY; }
+    // "--time 0.8" sets the time of day for the screenshot (0 = midnight, 0.5 = noon)
+    for (int i = 1; i + 1 < argc; i++) if (strcmp(argv[i], "--time") == 0) {
+        setTimeMode = 0;
+        dayTime = (float)atof(argv[i + 1]);
+        UpdateSky();
+        wasNight = sky.night > 0.5f;
+    }
 
     while (!quit && !WindowShouldClose()) {   // WindowShouldClose = window close button
         float dt = GetFrameTime();
@@ -930,30 +1637,31 @@ int main(int argc, char **argv) {
         if (shotFile) {
             dt = 1.0f / 60.0f;
             frameNo++;
-            if (frameNo == 175) Shoot();
+            if (frameNo == 175 && state == STATE_PLAY) Shoot();
             if (frameNo == 178) { TakeScreenshot(shotFile); quit = true; }
         }
 
-        if (state == STATE_TITLE) {
-            yaw += dt * 0.15f;         // slow look-around behind the title
-            if (IsKeyPressed(KEY_ESCAPE)) quit = true;
-            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || IsKeyPressed(KEY_ENTER)) {
+        if (state == STATE_HOME) {
+            bool startGame = false;
+            if (UpdateHome(&startGame)) quit = true;
+            if (startGame) {
                 ResetGame();
                 ResetTouches();
                 state = STATE_PLAY;
                 CaptureMouse();
+                fireTimer = 0.3f;              // don't fire from the click on PLAY
             }
         } else if (state == STATE_PLAY) {
             if (dev.mobile) UpdateTouchControls();
             // Esc, the pause button, phone Back, or switching away opens the pause menu
             if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACK) || touchPausePressed || (!IsWindowFocused() && !shotFile)) {
                 state = STATE_PAUSED;
-                pauseSelected = 0;
+                GoToMenu();
                 ReleaseMouse();
             }
 
             if (state == STATE_PLAY) {
-            UpdatePlayer(dt);
+            if (!autoTest) UpdatePlayer(dt);
             fireTimer -= dt;
             bool wantFire = dev.mobile ? touchFire : (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && IsCursorHidden());
             if (wantFire && fireTimer <= 0) Shoot();
@@ -990,23 +1698,54 @@ int main(int argc, char **argv) {
                 state = STATE_PLAY;
                 CaptureMouse();
                 fireTimer = 0.25f;
-            } else if (choice == 2) {
+            } else if (choice == 2) {          // home screen
+                ResetGame();
+                state = STATE_HOME;
+                homePage = HOME_MAIN;
+                GoToMenu();
+            } else if (choice == 3) {
                 quit = true;
             }
         } else if (state == STATE_GAMEOVER) {
+            if (gameOverTime == 0) {           // first frame of game over: record best score
+                newBest = score > bestScore;
+                if (newBest) bestScore = score;
+                if (wave > bestWave) bestWave = wave;
+                SaveGameData();
+                GoToMenu();
+            }
             gameOverTime += dt;
-            if (IsKeyPressed(KEY_ESCAPE)) quit = true;
-            bool tapRestart = dev.mobile && gameOverTime > 1.0f && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
-            if (IsKeyPressed(KEY_R) || tapRestart) {
+            int choice = UpdateGameOver();
+            if (choice == 0) {
                 ResetGame();
                 ResetTouches();
                 state = STATE_PLAY;
                 CaptureMouse();
+                fireTimer = 0.3f;
+            } else if (choice == 1) {
+                ResetGame();
+                state = STATE_HOME;
+                homePage = HOME_MAIN;
+                GoToMenu();
             }
         }
 
         // Effects keep animating (frozen while paused)
         if (state == STATE_PAUSED) dt = 0;
+
+        // Day / night: a full day takes 5 minutes in game; the home screen runs it faster for show
+        if (state == STATE_PLAY) AdvanceTime(dt, DAY_LENGTH);
+        else if (state == STATE_HOME) AdvanceTime(dt, 60.0f);
+        UpdateSky();
+        if (state == STATE_PLAY) {
+            bool isNight = sky.night > 0.5f;
+            if (isNight != wasNight) {
+                skyBanner = isNight ? "NIGHT FALLS - THE SHARDS GROW BOLDER" : "DAWN BREAKS";
+                skyBannerTime = 3.0f;
+            }
+            wasNight = isNight;
+        }
+        skyBannerTime -= dt;
         recoil = fmaxf(0, recoil - dt * 8);
         muzzleFlash -= dt;
         hurtFlash = fmaxf(0, hurtFlash - dt);
@@ -1024,6 +1763,11 @@ int main(int argc, char **argv) {
         // Camera follows the player's eyes
         cam.position = EyePos();
         cam.target = Vector3Add(cam.position, Forward());
+        if (state == STATE_HOME) {             // slow cinematic orbit behind the home screen
+            float t = (float)GetTime() * 0.12f;
+            cam.position = (Vector3){ sinf(t) * 15.0f, 7.0f + sinf(t * 2.3f) * 1.0f, cosf(t) * 15.0f };
+            cam.target = (Vector3){ 0, 1.0f, 0 };
+        }
 
         // 2. Draw. The gun goes into its own layer first so it never pokes into walls.
         EnsureLayers();
@@ -1032,21 +1776,31 @@ int main(int argc, char **argv) {
             BeginTextureMode(gunLayer);
             ClearBackground(BLANK);
             BeginMode3D(gunCam);
+                BeginLitGun(GunMuzzleLocal());
                 DrawGun3D();
+                EndLit();
             EndMode3D();
             EndTextureMode();
         }
 
         if (useCanvas) BeginTextureMode(canvas); else BeginDrawing();
         ClearBackground((Color){ 10, 10, 22, 255 });
+        DrawSky(cam, ViewW(), ViewH());
+        BuildWorldLights(state == STATE_PLAY || state == STATE_PAUSED);
         BeginMode3D(cam);
-            DrawWorld();
-            DrawEnemies();
+            BeginLit(cam);
+                DrawWorldLit();
+                DrawEnemiesLit();
+            EndLit();
+            DrawWorldGlow();
+            DrawEnemiesGlow();
             DrawEffects();
         EndMode3D();
+        DrawGlows(cam);
         if (showGun)
             DrawTextureRec(gunLayer.texture, (Rectangle){ 0, 0, (float)gunLayer.texture.width, -(float)gunLayer.texture.height },
                            (Vector2){ 0, 0 }, WHITE);
+        DrawVignette();
 
         if (state == STATE_PLAY) {
             DrawHUD();
@@ -1054,34 +1808,12 @@ int main(int argc, char **argv) {
         } else if (state == STATE_PAUSED) {
             DrawHUD();
             DrawPauseMenu();
-        } else if (state == STATE_TITLE) {
-            DrawRectangle(0, 0, ViewW(), ViewH(), Fade(BLACK, 0.45f));
-            int y = ViewH() / 2 - 160;
-            DrawCenteredText("PRISM WARDEN", y, 80, (Color){ 0, 230, 255, 255 });
-            DrawCenteredText("Hold the arena against the shard waves", y + 95, 24, (Color){ 220, 220, 255, 255 });
-            DrawCenteredText(TextFormat("Device detected: %s", dev.name), y + 135, 22, (Color){ 120, 255, 180, 255 });
-            DrawCenteredText(TextFormat("Settings: %s", dev.settings), y + 162, 18, (Color){ 180, 200, 220, 255 });
-            if (dev.mobile) {
-                DrawCenteredText("Left thumb: move   Right thumb: look   FIRE and JUMP buttons", y + 200, 22, WHITE);
-                DrawCenteredText("Pause button: top right", y + 228, 22, WHITE);
-                DrawCenteredText("Tap to start", y + 280, 32, (Color){ 255, 220, 120, 255 });
-            } else {
-                DrawCenteredText("WASD move   SPACE jump   MOUSE aim   LEFT CLICK shoot", y + 200, 22, WHITE);
-                DrawCenteredText("ESC pause (in game) / quit (here)", y + 228, 22, WHITE);
-                DrawCenteredText("Click to start", y + 280, 32, (Color){ 255, 220, 120, 255 });
-            }
+        } else if (state == STATE_HOME) {
+            DrawHome();
         } else {
-            DrawRectangle(0, 0, ViewW(), ViewH(), Fade((Color){ 40, 0, 10, 255 }, 0.7f));
-            int y = ViewH() / 2 - 130;
-            DrawCenteredText("THE ARENA FELL", y, 70, (Color){ 255, 80, 100, 255 });
-            DrawCenteredText(TextFormat("Score %d     Wave %d     Shards destroyed %d", score, wave, kills), y + 100, 28, WHITE);
-            if (dev.mobile) {
-                if (gameOverTime > 1.0f) DrawCenteredText("Tap to restart", y + 170, 32, (Color){ 255, 220, 120, 255 });
-            } else {
-                DrawCenteredText("Press R to restart   or   ESC to quit", y + 170, 28, (Color){ 255, 220, 120, 255 });
-            }
+            DrawGameOver();
         }
-        if (!dev.mobile) DrawFPS(ViewW() - 90, 10);
+        if (setShowFps) { if (dev.mobile) DrawFPS(18, 104); else DrawFPS(ViewW() - 90, 10); }
 
         if (useCanvas) {   // scale the smaller canvas up to fill the screen
             EndTextureMode();
@@ -1103,6 +1835,7 @@ int main(int argc, char **argv) {
     }
     if (gunLayer.id != 0) UnloadRenderTexture(gunLayer);
     if (useCanvas) UnloadRenderTexture(canvas);
+    UnloadGraphics();
     CloseWindow();
     return 0;
 }
