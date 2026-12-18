@@ -133,3 +133,30 @@ Run the game:
 
 For testing, `./prism-warden --shot picture.png` starts a round, plays for about 3 seconds by itself, fires once, saves a screenshot and exits.
 Add `--home` (or `--home help`, `--home settings`) to capture the home screen instead, and `--time 0.9` to pick the time of day (0 is midnight, 0.5 is noon). While this test runs, it ignores your mouse and keyboard.
+
+## Play on iPhone (web version)
+
+The game also runs in Safari on iPhone, with the touch controls.
+
+**Build it** (needs Emscripten in an `emsdk` folder next to `main.c`, release 6.0.3):
+
+```sh
+git clone https://github.com/emscripten-core/emsdk.git
+cd emsdk && git checkout 6.0.3 && ./emsdk install 6.0.3 && ./emsdk activate 6.0.3 && cd ..
+./build_web.sh
+```
+
+This makes a `web` folder with `index.html`, the game files and the app icon.
+
+**Open it on your iPhone** (Mac and iPhone on the same Wi-Fi):
+
+1. On the Mac, run: `python3 -m http.server 8000 --directory web`
+2. On the Mac, find its address: `ipconfig getifaddr en0` (for example `192.168.1.20`)
+3. On the iPhone, open Safari and go to `http://<that address>:8000`
+4. Tap the Share button, then **Add to Home Screen**. You now have a Prism Warden icon to tap.
+5. Hold the phone sideways to play.
+
+The icon only works while the Mac is running the server on the same Wi-Fi.
+To play anywhere, the `web` folder has to be put on a website (for example GitHub Pages).
+
+In the browser there is no QUIT button (close the tab instead), and the game saves nothing between visits.

@@ -1358,6 +1358,54 @@ static void LoadGameData(void) {
 // Buttons shared by the home screen, pause menu and game-over screen.
 // Mouse, keyboard (arrows / W S / Enter) and touch all work.
 // ---------------------------------------------------------------------------
+#if defined(PLATFORM_WEB)
+#define CAN_QUIT 0
+#else
+#define CAN_QUIT 1
+#endif
+
+static int touchCountNow = 0, touchCountBefore = 0;   // updated once per frame
+static bool tapThisFrame = false;                     // browser: a tap or click happened since last frame
+static Vector2 tapPos = { 0, 0 };
+
+#if defined(PLATFORM_WEB)
+// In a browser a quick tap can begin and end between two frames, so the page itself
+// counts every press (finger or mouse) and remembers where it was.
+EM_JS(void, InstallTapListener, (void), {
+    Module.tapCount = 0; Module.tapX = 0; Module.tapY = 0;
+    var c = Module.canvas;
+    c.addEventListener('pointerdown', function (e) {
+        var r = c.getBoundingClientRect();
+        Module.tapX = (e.clientX - r.left) * c.width / r.width;
+        Module.tapY = (e.clientY - r.top) * c.height / r.height;
+        Module.tapCount++;
+    }, { capture: true, passive: true });
+});
+EM_JS(int, TapCount, (void), { return Module.tapCount | 0; });
+EM_JS(float, TapX, (void), { return Module.tapX; });
+EM_JS(float, TapY, (void), { return Module.tapY; });
+#endif
+
+static void UpdatePointer(void) {
+    touchCountBefore = touchCountNow;
+    touchCountNow = GetTouchPointCount();
+#if defined(PLATFORM_WEB)
+    static int lastTaps = 0;
+    int taps = TapCount();
+    tapThisFrame = taps != lastTaps;
+    lastTaps = taps;
+    if (tapThisFrame) tapPos = (Vector2){ TapX(), TapY() };
+#endif
+}
+
+static Vector2 PointerPos(void) {
+    if (tapThisFrame) return tapPos;
+    return touchCountNow > 0 ? GetTouchPosition(0) : GetMousePosition();
+}
+static bool PointerPressed(void) {
+    return tapThisFrame || IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || (touchCountNow > 0 && touchCountBefore == 0);
+}
+
 static int menuSelected = 0;
 static Vector2 lastPointer = { -1, -1 };
 
@@ -1369,14 +1417,14 @@ static Rectangle MenuRect(int i, float top, float w) {
 // whether to go down (-1: left arrow / left part clicked) or up (+1).
 static int UpdateMenu(int count, float top, float w, int *side) {
     if (menuSelected >= count) menuSelected = 0;
-    Vector2 m = ToView(GetMousePosition());
+    Vector2 m = ToView(PointerPos());
     bool moved = Vector2Distance(m, lastPointer) > 0.5f;
     lastPointer = m;
     for (int i = 0; i < count; i++) {
         Rectangle r = MenuRect(i, top, w);
         if (!CheckCollisionPointRec(m, r)) continue;
         if (moved) menuSelected = i;
-        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (PointerPressed()) {
             menuSelected = i;
             if (side) *side = (m.x < r.x + r.width * 0.3f) ? -1 : 1;
             return i;
@@ -1402,7 +1450,7 @@ static void DrawMenu(const char **items, int count, float top, float w) {
     }
 }
 
-static void GoToMenu(void) { menuSelected = 0; lastPointer = ToView(GetMousePosition()); }
+static void GoToMenu(void) { menuSelected = 0; lastPointer = ToView(PointerPos()); }
 
 // ---------------------------------------------------------------------------
 // Home screen
@@ -1411,7 +1459,11 @@ typedef enum { HOME_MAIN, HOME_HELP, HOME_SETTINGS } HomePage;
 static HomePage homePage = HOME_MAIN;
 
 static const char *homeItems[] = { "PLAY", "HOW TO PLAY", "SETTINGS", "QUIT" };
+#if defined(PLATFORM_WEB)
+#define HOME_ITEMS 3          // no QUIT button in a browser
+#else
 #define HOME_ITEMS 4
+#endif
 static float HomeMenuTop(void) { return ViewH() / 2.0f - 40; }
 
 static void DrawGlowTitle(const char *t, int y, int size) {
@@ -1485,12 +1537,12 @@ static bool UpdateHome(bool *startGame) {
     bool back = IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACK);
     float top = HomeMenuTop();
     if (homePage == HOME_MAIN) {
-        if (back) return true;
+        if (back && CAN_QUIT) return true;
         int c = UpdateMenu(HOME_ITEMS, top, 340, NULL);
         if (c == 0) *startGame = true;
         else if (c == 1) { homePage = HOME_HELP; GoToMenu(); }
         else if (c == 2) { homePage = HOME_SETTINGS; GoToMenu(); }
-        else if (c == 3) return true;
+        else if (c == 3 && CAN_QUIT) return true;
     } else if (homePage == HOME_HELP) {
         int c = UpdateMenu(1, top - 50 + 270 + 16, 240, NULL);   // matches the BACK button in DrawHome
         if (c == 0 || back) { homePage = HOME_MAIN; GoToMenu(); menuSelected = 1; }
@@ -1511,7 +1563,11 @@ static bool UpdateHome(bool *startGame) {
 // Pause menu and game-over screen
 // ---------------------------------------------------------------------------
 static const char *pauseItems[] = { "RESUME", "RESTART", "HOME SCREEN", "QUIT GAME" };
+#if defined(PLATFORM_WEB)
+#define PAUSE_ITEMS 3         // no QUIT GAME button in a browser
+#else
 #define PAUSE_ITEMS 4
+#endif
 static float PauseTop(void) { return ViewH() / 2.0f - 60; }
 
 static void DrawPauseMenu(void) {
@@ -1527,7 +1583,7 @@ static int UpdatePauseMenu(void) {
     if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACK)) return 0;
     if (IsKeyPressed(KEY_R)) return 1;
     if (IsKeyPressed(KEY_H)) return 2;
-    if (IsKeyPressed(KEY_Q)) return 3;
+    if (IsKeyPressed(KEY_Q) && CAN_QUIT) return 3;
     return -1;
 }
 
@@ -1572,14 +1628,24 @@ int main(int argc, char **argv) {
     unsigned int flags = FLAG_VSYNC_HINT;
     if (dev.msaa) flags |= FLAG_MSAA_4X_HINT;
     if (!dev.mobile) flags |= FLAG_WINDOW_RESIZABLE;
+#if defined(PLATFORM_WEB)
+    flags |= FLAG_WINDOW_RESIZABLE;                          // follow the browser size and phone rotation
+#endif
     SetConfigFlags(flags);
+#if defined(PLATFORM_WEB)
+    InstallTapListener();
+#endif
 #if defined(PLATFORM_ANDROID)
     InitWindow(0, 0, "Prism Warden");                        // full screen on phones
+#elif defined(PLATFORM_WEB)
+    InitWindow(EM_ASM_INT({ return window.innerWidth; }), EM_ASM_INT({ return window.innerHeight; }), "Prism Warden");
 #else
     if (dev.mobile) InitWindow(1170, 540, "Prism Warden (mobile mode)");   // phone-shaped preview
     else InitWindow(SCREEN_W, SCREEN_H, "Prism Warden");
 #endif
-    SetTargetFPS(dev.targetFps);
+#if !defined(PLATFORM_WEB)
+    SetTargetFPS(dev.targetFps);                             // (a browser paces frames itself)
+#endif
 
     InitAudioDevice();
     audioOk = IsAudioDeviceReady();
@@ -1634,6 +1700,25 @@ int main(int argc, char **argv) {
     while (!quit && !WindowShouldClose()) {   // WindowShouldClose = window close button
         float dt = GetFrameTime();
         if (dt > 0.05f) dt = 0.05f;
+        UpdatePointer();
+
+        // The game is played sideways: ask phone players to rotate
+        if (dev.mobile && GetScreenHeight() > GetScreenWidth()) {
+            if (state == STATE_PLAY) { state = STATE_PAUSED; GoToMenu(); }
+            BeginDrawing();
+            ClearBackground((Color){ 10, 10, 22, 255 });
+            int w = GetScreenWidth(), h = GetScreenHeight();
+            Rectangle phone = { w / 2.0f - 30, h / 2.0f - 120, 60, 100 };
+            float tilt = sinf((float)GetTime() * 2.0f) * 0.5f + 0.5f;
+            DrawRectanglePro((Rectangle){ w / 2.0f, h / 2.0f - 70, phone.width, phone.height },
+                             (Vector2){ phone.width / 2, phone.height / 2 }, -90.0f * tilt, (Color){ 0, 230, 255, 255 });
+            const char *t1 = "Turn your phone sideways";
+            DrawText(t1, w / 2 - MeasureText(t1, 22) / 2, h / 2 + 10, 22, WHITE);
+            const char *t2 = "Prism Warden plays in landscape";
+            DrawText(t2, w / 2 - MeasureText(t2, 16) / 2, h / 2 + 44, 16, (Color){ 180, 200, 220, 255 });
+            EndDrawing();
+            continue;
+        }
         if (shotFile) {
             dt = 1.0f / 60.0f;
             frameNo++;
@@ -1643,7 +1728,7 @@ int main(int argc, char **argv) {
 
         if (state == STATE_HOME) {
             bool startGame = false;
-            if (UpdateHome(&startGame)) quit = true;
+            if (UpdateHome(&startGame) && CAN_QUIT) quit = true;
             if (startGame) {
                 ResetGame();
                 ResetTouches();
@@ -1703,7 +1788,7 @@ int main(int argc, char **argv) {
                 state = STATE_HOME;
                 homePage = HOME_MAIN;
                 GoToMenu();
-            } else if (choice == 3) {
+            } else if (choice == 3 && CAN_QUIT) {
                 quit = true;
             }
         } else if (state == STATE_GAMEOVER) {

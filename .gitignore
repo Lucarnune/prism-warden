@@ -9,3 +9,7 @@ raylib/
 
 # Your saved best score and settings
 prism-warden-save.txt
+web/
+build/
+emsdk/
+emsdk-install.log
