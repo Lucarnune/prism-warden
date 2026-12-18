@@ -1,0 +1,8 @@
+# Built game
+prism-warden
+
+# raylib is downloaded by the Makefile, not stored here
+raylib/
+
+# Test screenshots
+*.png
